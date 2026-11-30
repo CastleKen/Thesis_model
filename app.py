@@ -2,10 +2,9 @@ import base64
 from pathlib import Path
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from model_engine import load_artifacts, predict_student_profile
-
-import pandas as pd  # Add this with your other imports at the top of app.py
 
 
 st.set_page_config(
@@ -19,54 +18,121 @@ st.set_page_config(
 def get_model_artifacts() -> dict:
     return load_artifacts()
 
-@st.cache_resource(show_spinner=False)
-def get_demo_profiles(_artifacts: dict) -> dict[int, dict]:
-    """Find one real anonymized profile per K-Means cluster (0, 1, 2) under Quick Screening."""
-    csv_path = Path(__file__).resolve().parent / "data" / "processed" / "psu_financial_literacy_encoded.csv"
-    clf_cols = _artifacts["clf_features"]
-    km_cols = _artifacts["km_features"]
-    medians = _artifacts["medians"]
 
-    if csv_path.exists():
-        df = pd.read_csv(csv_path)
-        buckets: dict[int, list[tuple[float, dict]]] = {0: [], 1: [], 2: []}
-        all_rows = []
-        km_pipe = _artifacts["km_pipe"]
+DEMO_PERSONAS: dict[str, dict] = {
+    "impulse_shopper": {
+        "age_idx": 1,        # 21–22 years old -> 2
+        "sex_idx": 1,        # Female
+        "program_idx": 1,    # BS Information Technology (BSIT)
+        "allowance_idx": 2,  # ₱4,000 – ₱5,999 -> 3
+        "fund_sources": ["Family / Parental Allowance", "Part-time / Full-time Employment"],
+        "uses_dfs_idx": 0,   # Yes
+        "dfs_platforms": [
+            "E-Wallets (GCash, Maya, etc.)",
+            "Buy Now, Pay Later (SPayLater, BillEase, etc.)",
+            "Online Payment Gateways / Checkout",
+        ],
+        "dfs_freq_idx": 4,      # 5 – Daily -> 5
+        "dfs_duration_idx": 2,  # 1 to 2 years -> 3
+        "dfs_activities": [
+            "Send or receive money",
+            "Buy goods or services online",
+            "Borrow money / pay installments",
+            "Pay bills / utilities / load",
+        ],
+        "bnpl_idx": 5,  # 5 – Very Likely
+        "loan_idx": 4,  # 4 – Likely
+        "money_approach": ["Spend on wants first"],
+        "spending_influences": [
+            "Online ads / social media",
+            "Discounts / promos / flash sales",
+            "Friends / social circle",
+            "Convenience of digital payments",
+        ],
+        "challenges": [
+            "Impulse buying",
+            "Difficulty saving consistently",
+            "Difficulty budgeting",
+            "Difficulty understanding fees / interest / terms",
+        ],
+        "dfs_confidence_idx": 1,  # 2 – Slightly confident
+        "scam_idx": 0,            # Yes
+        "topics_interest": [
+            "Loans, interest rates & fees",
+            "Budgeting",
+            "Recognizing online scams",
+        ],
+    },
+    "cautious_beginner": {
+        "age_idx": 0,        # 18–20 years old -> 1
+        "sex_idx": 0,        # Male
+        "program_idx": 2,    # BS Marine Biology (BSMB)
+        "allowance_idx": 0,  # Below ₱2,000 -> 1
+        "fund_sources": ["Family / Parental Allowance", "Scholarship / Grant"],
+        "uses_dfs_idx": 0,   # Yes
+        "dfs_platforms": ["E-Wallets (GCash, Maya, etc.)"],
+        "dfs_freq_idx": 1,      # 2 – A few times a month -> 2
+        "dfs_duration_idx": 0,  # Less than 6 months -> 1
+        "dfs_activities": [
+            "Receive allowance or scholarship",
+            "Pay bills / utilities / load",
+        ],
+        "bnpl_idx": 2,  # 2 – Unlikely
+        "loan_idx": 1,  # 1 – Very Unlikely
+        "money_approach": ["Spend on essentials first"],
+        "spending_influences": ["Personal needs", "Family needs", "Available budget"],
+        "challenges": [
+            "Limited allowance / income",
+            "Limited knowledge of digital financial tools",
+            "Concern about online scams",
+        ],
+        "dfs_confidence_idx": 1,  # 2 – Slightly confident
+        "scam_idx": 2,            # Not sure
+        "topics_interest": [
+            "Digital payments & e-wallets",
+            "Recognizing online scams",
+            "Account & data protection",
+        ],
+    },
+    "planned_saver": {
+        "age_idx": 1,        # 21–22 years old -> 2
+        "sex_idx": 1,        # Female
+        "program_idx": 0,    # BS Computer Science (BSCS)
+        "allowance_idx": 3,  # ₱6,000 – ₱9,999 -> 4
+        "fund_sources": [
+            "Family / Parental Allowance",
+            "Personal Savings",
+            "Small Business / Freelancing",
+        ],
+        "uses_dfs_idx": 0,   # Yes
+        "dfs_platforms": [
+            "E-Wallets (GCash, Maya, etc.)",
+            "Mobile Banking Apps",
+            "Digital Savings / Investment Apps",
+        ],
+        "dfs_freq_idx": 4,      # 5 – Daily -> 5
+        "dfs_duration_idx": 3,  # More than 2 years -> 4
+        "dfs_activities": [
+            "Save money digitally",
+            "Transfer between accounts",
+            "Check account balance / history",
+            "Pay bills / utilities / load",
+        ],
+        "bnpl_idx": 1,  # 1 – Very Unlikely
+        "loan_idx": 1,  # 1 – Very Unlikely
+        "money_approach": [
+            "Save a portion first",
+            "Divide into planned categories / budget",
+            "Spend on essentials first",
+        ],
+        "spending_influences": ["Available budget", "Personal needs"],
+        "challenges": ["Unexpected expenses"],
+        "dfs_confidence_idx": 4,  # 5 – Very confident
+        "scam_idx": 1,            # No
+        "topics_interest": ["Future financial planning", "Saving strategies"],
+    },
+}
 
-        for i in range(len(df)):
-            sample = df.loc[i, clf_cols].to_dict()
-            res = predict_student_profile(sample, _artifacts)
-            buckets[res["cluster_id"]].append((res["risk_probability"], sample))
-
-            full_row = {col: sample.get(col, medians.get(col, 0)) for col in km_cols}
-            dists = km_pipe.transform(pd.DataFrame([full_row]))[0]
-            all_rows.append((dists, sample))
-
-        selected: dict[int, dict] = {}
-        # Cluster 0 (Active Transactors): representative mid-risk respondent
-        if buckets[0]:
-            buckets[0].sort(key=lambda x: x[0])
-            selected[0] = buckets[0][len(buckets[0]) // 2][1]
-        else:
-            selected[0] = min(all_rows, key=lambda x: x[0][0])[1]
-
-        # Cluster 1 (At-Risk Novices): highest-risk respondent
-        if buckets[1]:
-            buckets[1].sort(key=lambda x: x[0])
-            selected[1] = buckets[1][-1][1]
-        else:
-            selected[1] = min(all_rows, key=lambda x: x[0][1])[1]
-
-        # Cluster 2 (Disciplined Savers): lowest-risk (passing) respondent
-        if buckets[2]:
-            buckets[2].sort(key=lambda x: x[0])
-            selected[2] = buckets[2][0][1]
-        else:
-            selected[2] = min(all_rows, key=lambda x: x[0][2])[1]
-
-        return selected
-
-    return {0: {}, 1: {}, 2: {}}
 
 st.markdown(
     """
@@ -97,6 +163,24 @@ footer {
 
 [data-testid="stAppViewContainer"] > .main {
     padding-top: 0.5rem;
+}
+
+/* Widen the main kiosk container so 5-option segmented controls stay on one line */
+[data-testid="stMainBlockContainer"],
+.block-container {
+    max-width: 950px !important;
+    padding-left: 2rem !important;
+    padding-right: 2rem !important;
+}
+
+/* Progress bar accent styling */
+[data-testid="stProgress"] div[role="progressbar"] {
+    background-color: #f7d9b8 !important;
+}
+
+[data-testid="stProgress"] div[role="progressbar"] div {
+    background-color: #d4621a !important;
+    background: #d4621a !important;
 }
 
 .logo-header {
@@ -289,10 +373,10 @@ div[role="radiogroup"] span,
 
 # --- Exact Option-to-Column Maps (Aligned with Notebook 02 Encoding) ---
 AGE_GROUP_MAP = {
-    "18–20 years old": 0,
-    "21–22 years old": 1,
-    "23–24 years old": 2,
-    "25 years old and above": 3,
+    "18–20 years old": 1,
+    "21–22 years old": 2,
+    "23–24 years old": 3,
+    "25 years old and above": 4,
 }
 
 SEX_MAP = {
@@ -319,11 +403,11 @@ FUND_SOURCE_MAP = {
 }
 
 ALLOWANCE_MAP = {
-    "Below ₱2,000": 0,
-    "₱2,000 – ₱3,999": 1,
-    "₱4,000 – ₱5,999": 2,
-    "₱6,000 – ₱9,999": 3,
-    "₱10,000 – ₱14,999": 4,
+    "Below ₱2,000": 1,
+    "₱2,000 – ₱3,999": 2,
+    "₱4,000 – ₱5,999": 3,
+    "₱6,000 – ₱9,999": 4,
+    "₱10,000 – ₱14,999": 5,
     "₱15,000 and above": 5,
 }
 
@@ -360,11 +444,10 @@ DFS_ACTIVITY_MAP = {
 }
 
 DFS_DURATION_MAP = {
-    "Not using / Less than 6 months": 0,
-    "6 months to 1 year": 1,
-    "1 to 2 years": 2,
-    "2 to 3 years": 3,
-    "More than 3 years": 4,
+    "Less than 6 months": 1,
+    "6 months to 1 year": 2,
+    "1 to 2 years": 3,
+    "More than 2 years": 4,
 }
 
 LIKELIHOOD_MAP = {
@@ -374,6 +457,14 @@ LIKELIHOOD_MAP = {
     "3 – Neutral": 3,
     "4 – Likely": 4,
     "5 – Very Likely": 5,
+}
+
+CONFIDENCE_MAP = {
+    "1 – Not confident": 1,
+    "2 – Slightly confident": 2,
+    "3 – Moderately confident": 3,
+    "4 – Confident": 4,
+    "5 – Very confident": 5,
 }
 
 MONEY_APPROACH_MAP = {
@@ -437,6 +528,7 @@ def encode_single(selected_label: str, mapping: dict[str, str]) -> dict[str, int
     chosen_col = mapping.get(selected_label)
     return {col: (1 if col == chosen_col else 0) for col in mapping.values()}
 
+
 def decode_ordinal(val: int, mapping: dict[str, int], fallback_idx: int = 0) -> int:
     keys = list(mapping.keys())
     for idx, label in enumerate(keys):
@@ -458,24 +550,24 @@ def decode_multi(row: dict, mapping: dict[str, str]) -> list[str]:
 
 
 def decode_profile_to_ui(row: dict) -> dict:
-    """Convert an encoded 76-feature dictionary back into Streamlit widget defaults."""
+    """Convert an encoded feature dictionary back into Streamlit widget defaults."""
     return {
-        "age_idx": decode_ordinal(row.get("q01_age_group", 1), AGE_GROUP_MAP, 1),
+        "age_idx": decode_ordinal(row.get("q01_age_group", 2), AGE_GROUP_MAP, 1),
         "sex_idx": decode_single(row, SEX_MAP, 0),
         "program_idx": decode_single(row, PROGRAM_MAP, 0),
-        "allowance_idx": decode_ordinal(row.get("q05_monthly_allowance", 2), ALLOWANCE_MAP, 2),
+        "allowance_idx": decode_ordinal(row.get("q05_monthly_allowance", 3), ALLOWANCE_MAP, 2),
         "fund_sources": decode_multi(row, FUND_SOURCE_MAP),
         "uses_dfs_idx": 0 if row.get("q06_currently_uses_dfs", 1) == 1 else 1,
         "dfs_platforms": decode_multi(row, DFS_PLATFORM_MAP),
         "dfs_freq_idx": decode_ordinal(row.get("q08_dfs_usage_frequency", 4), DFS_FREQ_MAP, 3),
-        "dfs_duration_idx": decode_ordinal(row.get("q10_dfs_usage_duration", 2), DFS_DURATION_MAP, 2),
+        "dfs_duration_idx": decode_ordinal(row.get("q10_dfs_usage_duration", 3), DFS_DURATION_MAP, 2),
         "dfs_activities": decode_multi(row, DFS_ACTIVITY_MAP),
         "bnpl_idx": decode_ordinal(row.get("q43_likelihood_use_bnpl", 2), LIKELIHOOD_MAP, 2),
         "loan_idx": decode_ordinal(row.get("q44_likelihood_use_loan", 1), LIKELIHOOD_MAP, 1),
         "money_approach": decode_multi(row, MONEY_APPROACH_MAP),
         "spending_influences": decode_multi(row, SPENDING_INFLUENCE_MAP),
         "challenges": decode_multi(row, CHALLENGE_MAP),
-        "dfs_confidence": max(1, min(5, int(round(row.get("q48_confidence_managing_dfs", 3))))),
+        "dfs_confidence_idx": decode_ordinal(row.get("q48_confidence_managing_dfs", 3), CONFIDENCE_MAP, 2),
         "scam_idx": decode_single(row, SCAM_MAP, 1),
         "topics_interest": decode_multi(row, TOPIC_INTEREST_MAP),
     }
@@ -485,7 +577,6 @@ def reset_session(target_screen: str = "profile") -> None:
     st.session_state.step1_encoded = {}
     st.session_state.step2_encoded = {}
     st.session_state.form_defaults = None
-    st.session_state.submitted_labels = {}
     st.session_state.result = None
     st.session_state.screen = target_screen
 
@@ -493,6 +584,8 @@ def reset_session(target_screen: str = "profile") -> None:
 # --- Session State Initialization ---
 if "screen" not in st.session_state:
     st.session_state.screen = "welcome"
+if "last_screen" not in st.session_state:
+    st.session_state.last_screen = None
 if "step1_encoded" not in st.session_state:
     st.session_state.step1_encoded = {}
 if "step2_encoded" not in st.session_state:
@@ -513,8 +606,20 @@ if "cs_logo_b64" not in st.session_state:
     )
 if "form_defaults" not in st.session_state:
     st.session_state.form_defaults = None
-if "submitted_labels" not in st.session_state:
-    st.session_state.submitted_labels = {}
+
+# Auto-scroll viewport to top whenever the active screen changes
+if st.session_state.last_screen != st.session_state.screen:
+    st.session_state.last_screen = st.session_state.screen
+    components.html(
+        """
+        <script>
+            const main = window.parent.document.querySelector('[data-testid="stAppViewContainer"]');
+            if (main) { main.scrollTo({top: 0, behavior: 'smooth'}); }
+            window.parent.scrollTo({top: 0, behavior: 'smooth'});
+        </script>
+        """,
+        height=0,
+    )
 
 
 @st.dialog("How Does It Work?")
@@ -522,20 +627,18 @@ def show_how_it_works() -> None:
     st.write("This offline campus kiosk screens digital financial literacy in two quick steps:")
     st.markdown(
         """
-1. **Student & DFS Profile (Q1–Q10)**
+1. **Student & DFS Profile**
    Share basic demographics, allowance tier, and digital financial service (DFS) usage habits.
 
-2. **Financial Behavior & Challenges (Q43–Q50)**
+2. **Financial Behavior & Challenges**
    Answer brief questions on budgeting approach, BNPL/loan openness, DFS confidence, and financial challenges.
 
 3. **Machine Learning Screening**
-   Your responses are evaluated by our trained **Random Forest** early-warning classifier (benchmarked against Logistic Regression under the **OECD/INFE 70/100** target), **K-Means** behavioral persona clustering, and **Apriori** pattern matching.
-
-4. **Actionable Recommendations**
-   Receive tailored suggestions based on your specific behavioral risk drivers and persona.
+   Your responses are evaluated by our trained **Random Forest** early-warning classifier, **K-Means** behavioral persona clustering, and **Apriori** pattern matching.
         """
     )
     st.caption("No personal names or student IDs are stored—responses are processed locally on this kiosk.")
+
 
 # --- Load ML Pipelines Once ---
 artifacts = get_model_artifacts()
@@ -554,10 +657,8 @@ with st.container():
     if st.session_state.screen == "welcome":
         st.title("Digital Financial Literacy Assessment")
         st.write(
-            "An offline campus kiosk for screening graduating students' digital financial literacy "
-            "against the OECD/INFE 70/100 benchmark—powered by our top-performing **Random Forest** "
-            "classifier (benchmarked against Logistic Regression), **K-Means Clustering**, and "
-            "**Apriori Association Rule Learning**."
+            "A screening tool that checks your digital financial habits, "
+            "identifies your money-management persona, and highlights potential financial literacy gaps."
         )
 
         if st.button("Start Quick Screening", use_container_width=True, type="primary"):
@@ -566,74 +667,115 @@ with st.container():
 
         if st.button("How Does It Work?", use_container_width=True, key="how_it_works_btn", type="secondary"):
             show_how_it_works()
-       # Hidden defense presets: only visible at http://localhost:8501/?demo=true
+
+        # Hidden defense presets: only visible at http://localhost:8501/?demo=true
         if st.query_params.get("demo") == "true":
             st.divider()
-            st.caption("Defense Demo Mode (1 Anonymized Respondent per K-Means Persona)")
-            demo_profiles = get_demo_profiles(artifacts)
+            st.caption("Demo Test Personas (Pre-filled Behavioral Archetypes)")
 
             d_col0, d_col1, d_col2 = st.columns(3)
             with d_col0:
-                if st.button("Cluster 0: Active Transactors", use_container_width=True, type="secondary"):
+                if st.button("Impulse BNPL Shopper", use_container_width=True, type="secondary"):
                     reset_session("profile")
-                    st.session_state.form_defaults = decode_profile_to_ui(demo_profiles[0])
+                    st.session_state.form_defaults = dict(DEMO_PERSONAS["impulse_shopper"])
                     st.rerun()
             with d_col1:
-                if st.button("Cluster 1: At-Risk Novices", use_container_width=True, type="secondary"):
+                if st.button("Cautious DFS Beginner", use_container_width=True, type="secondary"):
                     reset_session("profile")
-                    st.session_state.form_defaults = decode_profile_to_ui(demo_profiles[1])
+                    st.session_state.form_defaults = dict(DEMO_PERSONAS["cautious_beginner"])
                     st.rerun()
             with d_col2:
-                if st.button("Cluster 2: Disciplined Savers", use_container_width=True, type="secondary"):
+                if st.button("Planned Digital Saver", use_container_width=True, type="secondary"):
                     reset_session("profile")
-                    st.session_state.form_defaults = decode_profile_to_ui(demo_profiles[2])
+                    st.session_state.form_defaults = dict(DEMO_PERSONAS["planned_saver"])
                     st.rerun()
 
     elif st.session_state.screen == "profile":
+        st.progress(0.5)
         st.header("Step 1 of 2: Student & DFS Profile")
-        st.caption("Quick Screening — Questions 1 to 10")
+        st.caption("Quick Screening")
 
-        d = st.session_state.form_defaults or {}
+        d = (
+            decode_profile_to_ui(st.session_state.step1_encoded)
+            if st.session_state.step1_encoded
+            else (st.session_state.form_defaults or {})
+        )
         if st.session_state.form_defaults:
             st.info("Demo preset loaded — review the pre-selected answers below, then click Continue.")
+
         with st.form("profile_form"):
             col_a, col_b = st.columns(2)
             with col_a:
-                age_label = st.selectbox("1. Age Group", list(AGE_GROUP_MAP.keys()), index=d.get("age_idx", 1))
-                sex_label = st.radio("2. Sex", list(SEX_MAP.keys()), index=d.get("sex_idx", 0), horizontal=True)
+                age_label = st.selectbox(
+                    "Age Group",
+                    list(AGE_GROUP_MAP.keys()),
+                    index=d.get("age_idx", None),
+                    placeholder="Select age group...",
+                )
+                sex_label = st.radio(
+                    "Sex",
+                    list(SEX_MAP.keys()),
+                    index=d.get("sex_idx", None),
+                    horizontal=True,
+                )
             with col_b:
-                program_label = st.selectbox("3. Degree Program", list(PROGRAM_MAP.keys()), index=d.get("program_idx", 0))
-                allowance_label = st.selectbox("5. Monthly Allowance / Income", list(ALLOWANCE_MAP.keys()), index=d.get("allowance_idx", 2))
+                program_label = st.selectbox(
+                    "Degree Program",
+                    list(PROGRAM_MAP.keys()),
+                    index=d.get("program_idx", None),
+                    placeholder="Select degree program...",
+                )
+                allowance_label = st.selectbox(
+                    "Monthly Allowance / Income",
+                    list(ALLOWANCE_MAP.keys()),
+                    index=d.get("allowance_idx", None),
+                    placeholder="Select allowance tier...",
+                )
 
             fund_sources = st.multiselect(
-                "4. Primary Sources of Funds (select all that apply)",
+                "Primary Sources of Funds (select all that apply)",
                 list(FUND_SOURCE_MAP.keys()),
-                default=d.get("fund_sources", ["Family / Parental Allowance"]),
+                default=d.get("fund_sources", []),
+                placeholder="Choose one or more...",
             )
 
             uses_dfs = st.radio(
-                "6. Do you currently use any Digital Financial Services (e-wallets, mobile banking, etc.)?",
+                "Do you currently use any Digital Financial Services (e-wallets, mobile banking, etc.)?",
                 ["Yes", "No"],
-                index=d.get("uses_dfs_idx", 0),
+                index=d.get("uses_dfs_idx", None),
                 horizontal=True,
             )
 
+            st.caption("If you answered **No** above, you may leave the remaining DFS usage fields below blank.")
+
             dfs_platforms = st.multiselect(
-                "7. Which Digital Financial Services do you use?",
+                "Which Digital Financial Services do you use?",
                 list(DFS_PLATFORM_MAP.keys()),
-                default=d.get("dfs_platforms", ["E-Wallets (GCash, Maya, etc.)"]),
+                default=d.get("dfs_platforms", []),
+                placeholder="Choose one or more...",
             )
 
             col_c, col_d = st.columns(2)
             with col_c:
-                dfs_freq_label = st.selectbox("8. How often do you use DFS?", list(DFS_FREQ_MAP.keys()), index=d.get("dfs_freq_idx", 3))
+                dfs_freq_label = st.selectbox(
+                    "How often do you use DFS?",
+                    list(DFS_FREQ_MAP.keys()),
+                    index=d.get("dfs_freq_idx", None),
+                    placeholder="Select frequency...",
+                )
             with col_d:
-                dfs_duration_label = st.selectbox("10. How long have you been using DFS?", list(DFS_DURATION_MAP.keys()), index=d.get("dfs_duration_idx", 2))
+                dfs_duration_label = st.selectbox(
+                    "How long have you been using DFS?",
+                    list(DFS_DURATION_MAP.keys()),
+                    index=d.get("dfs_duration_idx", None),
+                    placeholder="Select duration...",
+                )
 
             dfs_activities = st.multiselect(
-                "9. What do you usually use DFS for?",
+                "What do you usually use DFS for?",
                 list(DFS_ACTIVITY_MAP.keys()),
-                default=d.get("dfs_activities", ["Send or receive money", "Buy goods or services online"]),
+                default=d.get("dfs_activities", []),
+                placeholder="Choose one or more...",
             )
 
             left, right = st.columns(2)
@@ -647,82 +789,131 @@ with st.container():
                 st.rerun()
 
             if go_next:
-                encoded_step1 = {
-                    "q01_age_group": AGE_GROUP_MAP[age_label],
-                    "q05_monthly_allowance": ALLOWANCE_MAP[allowance_label],
-                    "q06_currently_uses_dfs": 1 if uses_dfs == "Yes" else 0,
-                    "q08_dfs_usage_frequency": DFS_FREQ_MAP[dfs_freq_label],
-                    "q10_dfs_usage_duration": DFS_DURATION_MAP[dfs_duration_label],
-                }
-                encoded_step1.update(encode_single(sex_label, SEX_MAP))
-                encoded_step1.update(encode_single(program_label, PROGRAM_MAP))
-                encoded_step1.update(encode_multi(fund_sources, FUND_SOURCE_MAP))
-                encoded_step1.update(encode_multi(dfs_platforms, DFS_PLATFORM_MAP))
-                encoded_step1.update(encode_multi(dfs_activities, DFS_ACTIVITY_MAP))
+                base_missing = (
+                    None in (age_label, sex_label, program_label, allowance_label, uses_dfs)
+                    or not fund_sources
+                )
+                dfs_missing = uses_dfs == "Yes" and (
+                    None in (dfs_freq_label, dfs_duration_label)
+                    or not dfs_platforms
+                    or not dfs_activities
+                )
+                contradictory_dfs = uses_dfs == "Yes" and "None" in dfs_platforms
 
-                st.session_state.step1_encoded = encoded_step1
-                st.session_state.screen = "questionnaire"
-                st.rerun()
+                if base_missing or dfs_missing:
+                    st.error("Please answer all required questions in Step 1 before continuing.")
+                elif contradictory_dfs:
+                    st.error("If you currently use Digital Financial Services, please unselect 'None' under DFS platforms.")
+                else:
+                    if uses_dfs == "No":
+                        resolved_platforms = ["None"]
+                        resolved_freq = 1
+                        resolved_duration = 0
+                        resolved_activities = []
+                    else:
+                        resolved_platforms = dfs_platforms
+                        resolved_freq = DFS_FREQ_MAP[dfs_freq_label]
+                        resolved_duration = DFS_DURATION_MAP[dfs_duration_label]
+                        resolved_activities = dfs_activities
+
+                    encoded_step1 = {
+                        "q01_age_group": AGE_GROUP_MAP[age_label],
+                        "q05_monthly_allowance": ALLOWANCE_MAP[allowance_label],
+                        "q06_currently_uses_dfs": 1 if uses_dfs == "Yes" else 0,
+                        "q08_dfs_usage_frequency": resolved_freq,
+                        "q10_dfs_usage_duration": resolved_duration,
+                    }
+                    encoded_step1.update(encode_single(sex_label, SEX_MAP))
+                    encoded_step1.update(encode_single(program_label, PROGRAM_MAP))
+                    encoded_step1.update(encode_multi(fund_sources, FUND_SOURCE_MAP))
+                    encoded_step1.update(encode_multi(resolved_platforms, DFS_PLATFORM_MAP))
+                    encoded_step1.update(encode_multi(resolved_activities, DFS_ACTIVITY_MAP))
+
+                    st.session_state.step1_encoded = encoded_step1
+                    st.session_state.screen = "questionnaire"
+                    st.rerun()
 
     elif st.session_state.screen == "questionnaire":
+        st.progress(1.0)
         st.header("Step 2 of 2: Financial Behavior & Habits")
-        st.caption("Quick Screening — Questions 43 to 50")
+        st.caption("Quick Screening")
 
         d = st.session_state.form_defaults or {}
-        if st.session_state.form_defaults:
+        if st.session_state.step2_encoded:
+            s2 = st.session_state.step2_encoded
+            d = decode_profile_to_ui(s2)
+            if "q43_likelihood_use_bnpl" not in s2:
+                d["bnpl_idx"] = None
+            if "q44_likelihood_use_loan" not in s2:
+                d["loan_idx"] = None
+            if "q48_confidence_managing_dfs" not in s2:
+                d["dfs_confidence_idx"] = None
+            if not any(s2.get(col, 0) == 1 for col in SCAM_MAP.values()):
+                d["scam_idx"] = None
+
+        if st.session_state.form_defaults and not st.session_state.step2_encoded:
             st.info("Demo preset loaded — review the pre-selected answers below, then click Generate Result.")
 
         with st.form("questionnaire_form"):
             col_1, col_2 = st.columns(2)
             with col_1:
                 bnpl_label = st.selectbox(
-                    "43. Likelihood of using Buy Now, Pay Later (BNPL)",
+                    "Likelihood of using Buy Now, Pay Later (BNPL)",
                     list(LIKELIHOOD_MAP.keys()),
-                    index=d.get("bnpl_idx", 2),
+                    index=d.get("bnpl_idx", None),
+                    placeholder="Select likelihood...",
                 )
             with col_2:
                 loan_label = st.selectbox(
-                    "44. Likelihood of using Online Lending Apps",
+                    "Likelihood of using Online Lending Apps",
                     list(LIKELIHOOD_MAP.keys()),
-                    index=d.get("loan_idx", 1),
+                    index=d.get("loan_idx", None),
+                    placeholder="Select likelihood...",
                 )
 
             money_approach = st.multiselect(
-                "45. When you receive money/allowance, how do you usually manage it?",
+                "When you receive money/allowance, how do you usually manage it?",
                 list(MONEY_APPROACH_MAP.keys()),
-                default=d.get("money_approach", ["Divide into planned categories / budget"]),
+                default=d.get("money_approach", []),
+                placeholder="Choose one or more...",
             )
 
             spending_influences = st.multiselect(
-                "46. What factors most influence your spending decisions?",
+                "What factors most influence your spending decisions?",
                 list(SPENDING_INFLUENCE_MAP.keys()),
-                default=d.get("spending_influences", ["Personal needs", "Available budget"]),
+                default=d.get("spending_influences", []),
+                placeholder="Choose one or more...",
             )
 
             challenges = st.multiselect(
-                "47. What financial challenges do you currently experience?",
+                "What financial challenges do you currently experience?",
                 list(CHALLENGE_MAP.keys()),
-                default=d.get("challenges", ["Limited allowance / income"]),
+                default=d.get("challenges", []),
+                placeholder="Choose one or more...",
             )
 
-            dfs_confidence = st.slider(
-                "48. How confident are you in managing your finances using DFS? (1 = Not confident, 5 = Very confident)",
-                min_value=1,
-                max_value=5,
-                value=d.get("dfs_confidence", 3),
+            dfs_confidence_label = st.segmented_control(
+                "How confident are you in managing your finances using DFS?",
+                list(CONFIDENCE_MAP.keys()),
+                default=(
+                    list(CONFIDENCE_MAP.keys())[d["dfs_confidence_idx"]]
+                    if d.get("dfs_confidence_idx") is not None
+                    else None
+                ),
             )
 
             scam_label = st.radio(
-                "49. Have you ever experienced or encountered a digital financial scam?",
+                "Have you ever experienced or encountered a digital financial scam?",
                 list(SCAM_MAP.keys()),
-                index=d.get("scam_idx", 1),
+                index=d.get("scam_idx", None),
                 horizontal=True,
             )
 
             topics_interest = st.multiselect(
-                "50. Which financial literacy topics would you like to learn more about?",
+                "Which financial literacy topics would you like to learn more about?",
                 list(TOPIC_INTEREST_MAP.keys()),
-                default=d.get("topics_interest", ["Budgeting", "Saving strategies"]),
+                default=d.get("topics_interest", []),
+                placeholder="Choose one or more...",
             )
 
             left, right = st.columns(2)
@@ -732,27 +923,58 @@ with st.container():
                 submit = st.form_submit_button("Generate Result", use_container_width=True)
 
             if go_back:
+                partial_step2 = {}
+                if bnpl_label is not None:
+                    partial_step2["q43_likelihood_use_bnpl"] = LIKELIHOOD_MAP[bnpl_label]
+                if loan_label is not None:
+                    partial_step2["q44_likelihood_use_loan"] = LIKELIHOOD_MAP[loan_label]
+                if dfs_confidence_label is not None:
+                    partial_step2["q48_confidence_managing_dfs"] = CONFIDENCE_MAP[dfs_confidence_label]
+                partial_step2.update(encode_multi(money_approach, MONEY_APPROACH_MAP))
+                partial_step2.update(encode_multi(spending_influences, SPENDING_INFLUENCE_MAP))
+                partial_step2.update(encode_multi(challenges, CHALLENGE_MAP))
+                if scam_label is not None:
+                    partial_step2.update(encode_single(scam_label, SCAM_MAP))
+                partial_step2.update(encode_multi(topics_interest, TOPIC_INTEREST_MAP))
+
+                st.session_state.step2_encoded = partial_step2
                 st.session_state.screen = "profile"
                 st.rerun()
 
             if submit:
-                encoded_step2 = {
-                    "q43_likelihood_use_bnpl": LIKELIHOOD_MAP[bnpl_label],
-                    "q44_likelihood_use_loan": LIKELIHOOD_MAP[loan_label],
-                    "q48_confidence_managing_dfs": int(dfs_confidence),
-                }
-                encoded_step2.update(encode_multi(money_approach, MONEY_APPROACH_MAP))
-                encoded_step2.update(encode_multi(spending_influences, SPENDING_INFLUENCE_MAP))
-                encoded_step2.update(encode_multi(challenges, CHALLENGE_MAP))
-                encoded_step2.update(encode_single(scam_label, SCAM_MAP))
-                encoded_step2.update(encode_multi(topics_interest, TOPIC_INTEREST_MAP))
+                contradictory_approach = "No specific approach" in money_approach and len(money_approach) > 1
+                contradictory_challenges = "None" in challenges and len(challenges) > 1
 
-                st.session_state.step2_encoded = encoded_step2
-                combined_inputs = {**st.session_state.step1_encoded, **encoded_step2}
+                if (
+                    None in (bnpl_label, loan_label, dfs_confidence_label, scam_label)
+                    or not money_approach
+                    or not spending_influences
+                    or not challenges
+                    or not topics_interest
+                ):
+                    st.error("Please answer all questions in Step 2 before generating your result.")
+                elif contradictory_approach:
+                    st.error("Please unselect 'No specific approach' if you also selected specific money management habits.")
+                elif contradictory_challenges:
+                    st.error("Please unselect 'None' if you also selected specific financial challenges.")
+                else:
+                    encoded_step2 = {
+                        "q43_likelihood_use_bnpl": LIKELIHOOD_MAP[bnpl_label],
+                        "q44_likelihood_use_loan": LIKELIHOOD_MAP[loan_label],
+                        "q48_confidence_managing_dfs": CONFIDENCE_MAP[dfs_confidence_label],
+                    }
+                    encoded_step2.update(encode_multi(money_approach, MONEY_APPROACH_MAP))
+                    encoded_step2.update(encode_multi(spending_influences, SPENDING_INFLUENCE_MAP))
+                    encoded_step2.update(encode_multi(challenges, CHALLENGE_MAP))
+                    encoded_step2.update(encode_single(scam_label, SCAM_MAP))
+                    encoded_step2.update(encode_multi(topics_interest, TOPIC_INTEREST_MAP))
 
-                st.session_state.result = predict_student_profile(combined_inputs, artifacts)
-                st.session_state.screen = "result"
-                st.rerun()
+                    st.session_state.step2_encoded = encoded_step2
+                    combined_inputs = {**st.session_state.step1_encoded, **encoded_step2}
+
+                    st.session_state.result = predict_student_profile(combined_inputs, artifacts)
+                    st.session_state.screen = "result"
+                    st.rerun()
 
     elif st.session_state.screen == "result":
         result = st.session_state.result
@@ -761,26 +983,32 @@ with st.container():
             st.rerun()
 
         st.header("Assessment Result")
-        st.subheader(f"OECD/INFE Screening: {result['literacy_status']}")
+
+        status_headline = (
+            "Early-Warning Flag (Below 70/100 Benchmark)"
+            if result["is_at_risk"]
+            else "On Track (Meets 70/100 Benchmark)"
+        )
+        st.subheader(f"Screening Outcome: {status_headline}")
 
         pattern_count = len(result["patterns"])
-        pattern_label = f"{pattern_count} pattern{'s' if pattern_count != 1 else ''} matched"
+        pattern_label = f"{pattern_count} habit pattern{'s' if pattern_count != 1 else ''} detected"
 
         st.markdown(
             f"""
 <div class="kpi-row">
   <div class="kpi-card">
-    <div class="kpi-label">At-Risk Probability ({result['model_name']})</div>
+    <div class="kpi-label">Literacy Gap Risk (Lower is Better)</div>
     <div class="kpi-value">{result['risk_probability']}%</div>
-    <div class="kpi-sub">Early-warning cutoff: &ge; {result['threshold_pct']}%</div>
+    <div class="kpi-sub">Flagged if &ge; {result['threshold_pct']}%</div>
   </div>
   <div class="kpi-card">
-    <div class="kpi-label">Financial Behavior Persona (K-Means)</div>
+    <div class="kpi-label">Financial Behavior Persona</div>
     <div class="kpi-value">{result['persona_name']}</div>
-    <div class="kpi-sub">Cluster {result['cluster_id']}</div>
+    <div class="kpi-sub">Behavioral Group {result['cluster_id']}</div>
   </div>
   <div class="kpi-card apriori-card">
-    <div class="kpi-label">Apriori Behavioral Patterns</div>
+    <div class="kpi-label">Spending &amp; Habit Patterns</div>
     <div class="kpi-value">{pattern_label}</div>
   </div>
 </div>
@@ -791,59 +1019,34 @@ with st.container():
         st.write("### What This Means")
         if result["is_at_risk"]:
             st.warning(
-                f"Your behavioral risk probability (**{result['risk_probability']}%**) reached or exceeded "
-                f"the **{result['threshold_pct']}%** early-warning threshold for falling below the "
-                "OECD/INFE 70/100 target. Check the Suggestions page for targeted habits to strengthen."
+                f"Your answers show a **{result['risk_probability']}%** estimated risk of scoring below "
+                f"the international 70/100 financial literacy benchmark (anything at or above "
+                f"**{result['threshold_pct']}%** triggers an early-warning flag). This is not a failing grade—"
+                "it simply highlights areas where building stronger digital money habits can help."
             )
         else:
             st.success(
-                f"Your behavioral risk probability (**{result['risk_probability']}%**) is below the "
-                f"**{result['threshold_pct']}%** early-warning threshold, indicating habits aligned with "
-                "meeting the OECD/INFE 70/100 target."
+                f"Your answers show a **{result['risk_probability']}%** estimated risk of falling below "
+                f"the 70/100 financial literacy benchmark (well below the **{result['threshold_pct']}%** "
+                "early-warning threshold), indicating healthy digital financial habits."
             )
 
-        st.write(f"**Persona Summary ({result['persona_name']}):** {result['persona_summary']}")
+        st.write(f"**Your Persona ({result['persona_name']}):** {result['persona_summary']}")
 
-        st.write("**Detected Apriori Patterns:**")
+        st.write("**Detected Habit Patterns:**")
         for pat in result["patterns"]:
             st.write(f"- {pat}")
 
-        col1, col2 = st.columns(2)
+        col1, col2, col3 = st.columns(3)
         with col1:
-            if st.button("View Suggestions", use_container_width=True, type="secondary"):
-                st.session_state.screen = "recommendations"
+            if st.button("Re-select Your Answers", use_container_width=True, type="secondary"):
+                st.session_state.screen = "profile"
                 st.rerun()
         with col2:
             if st.button("Assess Another", use_container_width=True, type="primary"):
                 reset_session("profile")
                 st.rerun()
-
-    elif st.session_state.screen == "recommendations":
-        result = st.session_state.result
-        if result is None:
-            st.session_state.screen = "welcome"
-            st.rerun()
-
-        st.header("Recommendations & Next Steps")
-        st.write(
-            f"Tailored for your **{result['persona_name']}** profile "
-            f"(**{result['literacy_status']}**, risk signal: **{result['risk_probability']}%**):"
-        )
-
-        for i, tip in enumerate(result["recommendations"], start=1):
-            st.write(f"{i}. {tip}")
-
-        st.write("### Quick Habit Plan")
-        st.write("- **Daily:** Record expenses and check e-wallet balances before spending.")
-        st.write("- **Weekly:** Divide allowance into essentials, savings, and wants; audit impulse buys.")
-        st.write("- **Monthly:** Review transaction history, transfer fees, and progress on your savings goal.")
-
-        left, right = st.columns(2)
-        with left:
-            if st.button("Back to Results", use_container_width=True, type="secondary"):
-                st.session_state.screen = "result"
-                st.rerun()
-        with right:
-            if st.button("Assess Another", use_container_width=True, type="primary", key="rec_assess_another"):
-                reset_session("profile")
+        with col3:
+            if st.button("Back to Main Page", use_container_width=True, type="secondary"):
+                reset_session("welcome")
                 st.rerun()

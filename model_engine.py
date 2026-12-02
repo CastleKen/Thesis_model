@@ -53,16 +53,16 @@ HABIT_COLS = [
 
 DEFAULT_PERSONAS = {
     0: {
-        "name": "Active Transactors",
-        "summary": "Frequent digital financial service users who actively transact across platforms.",
+        "name": "Disciplined Digital Savers",
+        "summary": "High-confidence, frequent DFS users with active digital saving habits, impulse control, and strong financial literacy.",
     },
     1: {
-        "name": "At-Risk Novices",
-        "summary": "Lower DFS confidence and literacy scores; primary target for campus financial literacy support.",
+        "name": "Credit-Open Active Spenders",
+        "summary": "Frequent DFS users open to BNPL or digital credit services who maintain moderate-to-good literacy scores.",
     },
     2: {
-        "name": "Disciplined Savers",
-        "summary": "Consistent saving habits, planned money allocation, and strong financial literacy.",
+        "name": "At-Risk Novices",
+        "summary": "Lower DFS engagement and confidence with unplanned spending or financial struggles; primary target for literacy support.",
     },
 }
 
@@ -80,13 +80,13 @@ def load_artifacts() -> dict[str, Any]:
 
     threshold = clf_artifact.get("decision_threshold")
     if threshold is None:
-        threshold = clf_artifact.get("threshold", 0.45)
+        threshold = clf_artifact.get("threshold", 0.30)
 
     return {
         "clf_pipe": clf_artifact.get("pipeline") or clf_artifact.get("model"),
         "clf_features": list(clf_artifact["feature_columns"]),
         "clf_threshold": float(threshold),
-        "clf_name": clf_artifact.get("model_name", "RF - In-Fold SMOTE"),
+        "clf_name": clf_artifact.get("model_name", "LR - In-Fold SMOTE"),
         "km_pipe": km_artifact.get("pipeline") or km_artifact.get("model"),
         "km_features": list(km_artifact["feature_columns"]),
         "persona_mapping": km_artifact.get("persona_mapping", DEFAULT_PERSONAS),
@@ -95,7 +95,7 @@ def load_artifacts() -> dict[str, Any]:
 
 
 def add_anti_inflation_features(row: dict[str, Any]) -> dict[str, Any]:
-    """Mirror Cell 5B of Notebook 02 so live kiosk inputs generate identical bounded features."""
+    """Mirror Cell 5B of Notebook 02 so live kiosk inputs generate identical bounded & composite features."""
     enriched = dict(row)
 
     # 1. q07 DFS Platforms: capped legitimate breadth + asset/credit flags
@@ -165,6 +165,40 @@ def add_anti_inflation_features(row: dict[str, Any]) -> dict[str, Any]:
         or (enriched.get("q47_diff_fees_terms", 0) == 1)
     )
 
+    # 6. Continuous Domain Composite Indices (matches Notebook 02 Cell 5B)
+    freq_norm = (float(enriched.get("q08_dfs_usage_frequency", 3)) - 1.0) / 4.0
+    dur_norm = float(enriched.get("q10_dfs_usage_duration", 2)) / 4.0
+    enriched["dfs_engagement_score"] = round(
+        (freq_norm + dur_norm + enriched["q07_platform_breadth"]) / 3.0, 4
+    )
+
+    credit_openness = max(
+        float(enriched.get("q43_likelihood_use_bnpl", 0)),
+        float(enriched.get("q44_likelihood_use_loan", 0)),
+    ) / 5.0
+    enriched["fin_vulnerability_score"] = round(
+        (
+            enriched["q45_impulsive_approach"]
+            + enriched["q46_impulse_exposure"]
+            + enriched["q47_habit_struggle"]
+            + enriched["q07_has_credit_app"]
+            + credit_openness
+        ) / 5.0,
+        4,
+    )
+
+    enriched["saving_planning_score"] = round(
+        (
+            enriched["q07_has_savings_inv"]
+            + enriched["q09_asset_building"]
+            + enriched["q45_has_saving_plan"]
+        ) / 3.0,
+        4,
+    )
+
+    conf_norm = (float(enriched.get("q48_confidence_managing_dfs", 3)) - 1.0) / 4.0
+    enriched["confidence_struggle_gap"] = round(conf_norm - enriched["q47_knowledge_struggle"], 4)
+
     return enriched
 
 
@@ -189,14 +223,14 @@ def compute_oecd_score(row: dict[str, Any]) -> dict[str, float] | None:
     }
 
 
-def match_apriori_patterns(row: dict[str, Any], cluster_id: int) -> list[str]:
+def match_apriori_patterns(row: dict[str, Any], cluster_id: int, persona_name: str = "") -> list[str]:
     """Return human-readable Apriori behavioral patterns triggered by the student's responses."""
     matched: list[str] = []
 
     if row.get("q07_ewallets") == 1 and row.get("q07_mobile_banking") == 1:
         matched.append("Multi-Platform DFS User (E-Wallets + Mobile Banking bundle)")
     if row.get("q09_send_receive") == 1 and row.get("q09_buy_goods") == 1:
-        matched.append("Active Digital Spender (Peer transfers + online purchases)")
+        matched.append("Active Digital Spender (Sending/receiving money + online purchases)")
     if row.get("q45_divide_planned") == 1 and row.get("q09_save_money") == 1:
         matched.append("Structured Planner (Divides funds by plan + digital saving)")
     if row.get("q46_online_ads") == 1 or row.get("q47_impulse_buying") == 1:
@@ -207,12 +241,8 @@ def match_apriori_patterns(row: dict[str, Any], cluster_id: int) -> list[str]:
         matched.append("Budget-Constrained Saver (Limited allowance + difficulty saving)")
 
     if not matched:
-        persona_fallback = {
-            0: "Consistent with Active Transactor DFS usage patterns",
-            1: "Consistent with At-Risk Novice support profile",
-            2: "Consistent with Disciplined Saver budgeting profile",
-        }
-        matched.append(persona_fallback.get(cluster_id, "General campus financial behavior profile"))
+        label = persona_name or DEFAULT_PERSONAS.get(cluster_id, {}).get("name", "Campus Cohort")
+        matched.append(f"Consistent with {label} behavioral profile")
 
     return matched
 
@@ -225,7 +255,6 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
 
     enriched_inputs = add_anti_inflation_features(raw_inputs)
 
-    # Preserve both raw 0/1 flags (for Apriori) and engineered features (for K-Means & Classifier)
     all_keys = set(km_features) | set(clf_features) | set(enriched_inputs.keys())
     full_row = {col: enriched_inputs.get(col, medians.get(col, 0)) for col in all_keys}
     df_full = pd.DataFrame([full_row])
@@ -236,7 +265,7 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
     threshold = artifacts["clf_threshold"]
     is_at_risk = risk_prob >= threshold
 
-    # 2. Unsupervised Behavioral Persona (K-Means)
+    # 2. Unsupervised Behavioral Persona (K-Means: Scaler -> PCA -> KMeans)
     X_km = df_full[km_features]
     cluster_id = int(artifacts["km_pipe"].predict(X_km)[0])
     persona_info = artifacts["persona_mapping"].get(cluster_id, DEFAULT_PERSONAS[cluster_id])
@@ -245,7 +274,7 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
     oecd_scores = compute_oecd_score(enriched_inputs)
 
     # 4. Apriori Pattern Matches
-    patterns = match_apriori_patterns(full_row, cluster_id)
+    patterns = match_apriori_patterns(full_row, cluster_id, persona_info["name"])
 
     return {
         "model_name": artifacts["clf_name"],

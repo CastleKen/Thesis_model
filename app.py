@@ -634,7 +634,7 @@ def show_how_it_works() -> None:
    Answer brief questions on budgeting approach, BNPL/loan openness, DFS confidence, and financial challenges.
 
 3. **Machine Learning Screening**
-   Your responses are evaluated by our trained **Random Forest** early-warning classifier, **K-Means** behavioral persona clustering, and **Apriori** pattern matching.
+   Your responses are evaluated by our trained **Logistic Regression (In-Fold SMOTE)** early-warning classifier, **K-Means** behavioral persona clustering, and **Apriori** pattern matching.
         """
     )
     st.caption("No personal names or student IDs are stored—responses are processed locally on this kiosk.")

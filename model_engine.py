@@ -54,42 +54,16 @@ HABIT_COLS = [
 DEFAULT_PERSONAS = {
     0: {
         "name": "Disciplined Digital Savers",
-        "summary": (
-            "High-confidence, frequent DFS users with active digital saving habits and "
-            "strong financial literacy."
-        ),
+        "summary": "High-confidence, frequent DFS users with active digital saving habits, impulse control, and strong financial literacy.",
     },
     1: {
-        "name": "At-Risk Novices",
-        "summary": (
-            "Early-stage digital finance users with lower DFS confidence, limited tool "
-            "familiarity, or unestablished saving plans; primary target for foundational "
-            "digital literacy support."
-        ),
+        "name": "Credit-Open Active Spenders",
+        "summary": "Frequent DFS users open to BNPL or digital credit services who maintain moderate-to-good literacy scores.",
     },
     2: {
-        "name": "Cautious Budgeters",
-        "summary": (
-            "Debt-averse, moderate DFS users who avoid credit and BNPL apps while "
-            "focusing on everyday needs."
-        ),
+        "name": "At-Risk Novices",
+        "summary": "Lower DFS engagement and confidence with unplanned spending or financial struggles; primary target for literacy support.",
     },
-}
-
-PERSONA_DISPLAY_SUMMARIES = {
-    "Disciplined Digital Savers": (
-        "High-confidence, frequent DFS users with active digital saving habits and "
-        "strong financial literacy."
-    ),
-    "At-Risk Novices": (
-        "Early-stage digital finance users with lower DFS confidence, limited tool "
-        "familiarity, or unestablished saving plans; primary target for foundational "
-        "digital literacy support."
-    ),
-    "Cautious Budgeters": (
-        "Debt-averse, moderate DFS users who avoid credit and BNPL apps while "
-        "focusing on everyday needs."
-    ),
 }
 
 
@@ -106,7 +80,7 @@ def load_artifacts() -> dict[str, Any]:
 
     threshold = clf_artifact.get("decision_threshold")
     if threshold is None:
-        threshold = clf_artifact.get("threshold", 0.28)
+        threshold = clf_artifact.get("threshold", 0.30)
 
     return {
         "clf_pipe": clf_artifact.get("pipeline") or clf_artifact.get("model"),
@@ -121,7 +95,7 @@ def load_artifacts() -> dict[str, Any]:
 
 
 def add_anti_inflation_features(row: dict[str, Any]) -> dict[str, Any]:
-    """Mirror Cell 5B of Notebook 02 so live kiosk inputs generate identical bounded features."""
+    """Mirror Cell 5B of Notebook 02 so live kiosk inputs generate identical bounded & composite features."""
     enriched = dict(row)
 
     # 1. q07 DFS Platforms: capped legitimate breadth + asset/credit flags
@@ -191,6 +165,40 @@ def add_anti_inflation_features(row: dict[str, Any]) -> dict[str, Any]:
         or (enriched.get("q47_diff_fees_terms", 0) == 1)
     )
 
+    # 6. Continuous Domain Composite Indices (matches Notebook 02 Cell 5B)
+    freq_norm = (float(enriched.get("q08_dfs_usage_frequency", 3)) - 1.0) / 4.0
+    dur_norm = float(enriched.get("q10_dfs_usage_duration", 2)) / 4.0
+    enriched["dfs_engagement_score"] = round(
+        (freq_norm + dur_norm + enriched["q07_platform_breadth"]) / 3.0, 4
+    )
+
+    credit_openness = max(
+        float(enriched.get("q43_likelihood_use_bnpl", 0)),
+        float(enriched.get("q44_likelihood_use_loan", 0)),
+    ) / 5.0
+    enriched["fin_vulnerability_score"] = round(
+        (
+            enriched["q45_impulsive_approach"]
+            + enriched["q46_impulse_exposure"]
+            + enriched["q47_habit_struggle"]
+            + enriched["q07_has_credit_app"]
+            + credit_openness
+        ) / 5.0,
+        4,
+    )
+
+    enriched["saving_planning_score"] = round(
+        (
+            enriched["q07_has_savings_inv"]
+            + enriched["q09_asset_building"]
+            + enriched["q45_has_saving_plan"]
+        ) / 3.0,
+        4,
+    )
+
+    conf_norm = (float(enriched.get("q48_confidence_managing_dfs", 3)) - 1.0) / 4.0
+    enriched["confidence_struggle_gap"] = round(conf_norm - enriched["q47_knowledge_struggle"], 4)
+
     return enriched
 
 
@@ -215,109 +223,26 @@ def compute_oecd_score(row: dict[str, Any]) -> dict[str, float] | None:
     }
 
 
-def match_apriori_patterns(
-    row: dict[str, Any],
-    cluster_id: int,
-    persona_name: str = "",
-) -> list[str]:
-    """Return specific, non-contradictory behavioral and digital-readiness diagnostics."""
+def match_apriori_patterns(row: dict[str, Any], cluster_id: int, persona_name: str = "") -> list[str]:
+    """Return human-readable Apriori behavioral patterns triggered by the student's responses."""
     matched: list[str] = []
 
-    uses_dfs = int(row.get("q06_currently_uses_dfs", 0))
-    dfs_duration = int(row.get("q10_dfs_usage_duration", 0))
-    dfs_confidence = int(row.get("q48_confidence_managing_dfs", 0))
-
-    bnpl_intent = int(row.get("q43_likelihood_use_bnpl", 1))
-    loan_intent = int(row.get("q44_likelihood_use_loan", 1))
-    has_credit_app = int(row.get("q07_has_credit_app", 0))
-    borrowing_use = int(row.get("q09_borrowing_use", 0))
-
-    has_saving_plan = int(row.get("q45_has_saving_plan", 0))
-    impulsive_approach = int(row.get("q45_impulsive_approach", 0))
-    needs_budget_focus = int(row.get("q46_needs_budget_focus", 0))
-    impulse_exposure = int(row.get("q46_impulse_exposure", 0))
-
-    has_savings_inv = int(row.get("q07_has_savings_inv", 0))
-    asset_building = int(row.get("q09_asset_building", 0))
-    habit_struggle = int(row.get("q47_habit_struggle", 0))
-    knowledge_struggle = int(row.get("q47_knowledge_struggle", 0))
-    scam_not_sure = int(row.get("q49_scam_not_sure", 0))
-
-    # 1. Digital Financial Service (DFS) Adoption & Confidence Gaps
-    if uses_dfs == 0:
-        matched.append(
-            "Non-user of digital financial services — building familiarity with basic "
-            "e-wallet and mobile banking tools can strengthen digital readiness"
-        )
-    elif dfs_duration <= 1 or dfs_confidence <= 2:
-        matched.append(
-            "Early-stage DFS usage or lower management confidence — practicing core "
-            "e-wallet and mobile banking features can build digital proficiency"
-        )
-
-    # 2. Digital Tool & Scam Awareness Gaps
-    if knowledge_struggle == 1 or scam_not_sure == 1:
-        matched.append(
-            "Reported limited familiarity with digital financial tools or scam detection "
-            "— reviewing transaction fees, interest terms, and account security is recommended"
-        )
-
-    # 3. Multi-Platform & Active Digital Usage Bundles (Apriori Cohort Rules)
     if row.get("q07_ewallets") == 1 and row.get("q07_mobile_banking") == 1:
         matched.append("Multi-Platform DFS User (E-Wallets + Mobile Banking bundle)")
     if row.get("q09_send_receive") == 1 and row.get("q09_buy_goods") == 1:
-        matched.append("Active Digital Spender (Peer transfers + online purchases)")
-
-    # 4. Credit & BNPL Openness
-    if bnpl_intent >= 4 or loan_intent >= 4 or has_credit_app == 1 or borrowing_use == 1:
-        if has_saving_plan == 1 and (has_savings_inv == 1 or asset_building == 1):
-            matched.append(
-                "Active credit or BNPL openness paired with structured saving — continue "
-                "monitoring installment fees and repayment schedules"
-            )
-        else:
-            matched.append(
-                "High openness to Buy Now, Pay Later or digital lending without an "
-                "established digital saving buffer"
-            )
-
-    # 5. Spending Triggers & Habit Struggles
-    if (
-        impulsive_approach == 1
-        or impulse_exposure == 1
-        or row.get("q46_online_ads") == 1
-        or row.get("q47_impulse_buying") == 1
-    ):
+        matched.append("Active Digital Spender (Sending/receiving money + online purchases)")
+    if row.get("q45_divide_planned") == 1 and row.get("q09_save_money") == 1:
+        matched.append("Structured Planner (Divides funds by plan + digital saving)")
+    if row.get("q46_online_ads") == 1 or row.get("q47_impulse_buying") == 1:
         matched.append("Ad/Impulse Spending Trigger (Elevated below-70 risk indicator)")
-
+    if row.get("q43_likelihood_use_bnpl", 0) >= 4 or row.get("q44_likelihood_use_loan", 0) >= 4:
+        matched.append("High Credit/BNPL Openness (Requires interest & fee awareness)")
     if row.get("q47_diff_saving") == 1 and row.get("q47_limited_allowance") == 1:
         matched.append("Budget-Constrained Saver (Limited allowance + difficulty saving)")
-    elif habit_struggle == 1:
-        matched.append(
-            "Self-reported difficulty with budgeting, saving consistency, or unexpected expenses"
-        )
 
-    # 6. Saving Allocation & Protective Habits
-    if has_saving_plan == 0 and has_savings_inv == 0 and asset_building == 0:
-        matched.append(
-            "Essentials-focused money allocation without a dedicated saving plan — "
-            "setting aside a fixed savings share first builds financial resilience"
-        )
-    elif row.get("q45_divide_planned") == 1 and row.get("q09_save_money") == 1:
-        matched.append("Structured Planner (Divides funds by plan + digital saving)")
-    elif has_saving_plan == 1 and (has_savings_inv == 1 or asset_building == 1):
-        matched.append(
-            "Structured saving plan paired with active digital saving or asset-building habits"
-        )
-    elif has_saving_plan == 1 and needs_budget_focus == 1:
-        matched.append("Needs-driven spending paired with proactive saving allocation")
-
-    # 7. Safe Fallback
     if not matched:
-        resolved_label = persona_name or DEFAULT_PERSONAS.get(cluster_id, {}).get(
-            "name", "campus financial"
-        )
-        matched.append(f"Consistent with {resolved_label} behavioral profile")
+        label = persona_name or DEFAULT_PERSONAS.get(cluster_id, {}).get("name", "Campus Cohort")
+        matched.append(f"Consistent with {label} behavioral profile")
 
     return matched
 
@@ -330,7 +255,6 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
 
     enriched_inputs = add_anti_inflation_features(raw_inputs)
 
-    # Preserve both raw 0/1 flags (for Apriori) and engineered features (for K-Means & Classifier)
     all_keys = set(km_features) | set(clf_features) | set(enriched_inputs.keys())
     full_row = {col: enriched_inputs.get(col, medians.get(col, 0)) for col in all_keys}
     df_full = pd.DataFrame([full_row])
@@ -341,21 +265,16 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
     threshold = artifacts["clf_threshold"]
     is_at_risk = risk_prob >= threshold
 
-    # 2. Unsupervised Behavioral Persona (K-Means)
+    # 2. Unsupervised Behavioral Persona (K-Means: Scaler -> PCA -> KMeans)
     X_km = df_full[km_features]
     cluster_id = int(artifacts["km_pipe"].predict(X_km)[0])
     persona_info = artifacts["persona_mapping"].get(cluster_id, DEFAULT_PERSONAS[cluster_id])
-    persona_name = persona_info["name"]
-    persona_summary = PERSONA_DISPLAY_SUMMARIES.get(
-        persona_name,
-        persona_info.get("summary", ""),
-    )
 
     # 3. Exact OECD/INFE Score (if q11-q42 were provided)
     oecd_scores = compute_oecd_score(enriched_inputs)
 
-    # 4. Behavioral & Apriori Pattern Matches
-    patterns = match_apriori_patterns(full_row, cluster_id, persona_name)
+    # 4. Apriori Pattern Matches
+    patterns = match_apriori_patterns(full_row, cluster_id, persona_info["name"])
 
     return {
         "model_name": artifacts["clf_name"],
@@ -364,8 +283,8 @@ def predict_student_profile(raw_inputs: dict[str, Any], artifacts: dict[str, Any
         "is_at_risk": is_at_risk,
         "literacy_status": "Below Target (< 70)" if is_at_risk else "Meets Target (>= 70)",
         "cluster_id": cluster_id,
-        "persona_name": persona_name,
-        "persona_summary": persona_summary,
+        "persona_name": persona_info["name"],
+        "persona_summary": persona_info["summary"],
         "oecd_scores": oecd_scores,
         "patterns": patterns,
     }
